@@ -20,6 +20,10 @@ earthengine-api==1.7.46
 geemap==0.38.9
 requests==2.34.2
 
+# MOSAIKS embeddings (notebook/RetrieveEmbedding.ipynb). Requires a Redivis account:
+# run `redivis.authorize()` once or set the REDIVIS_API_TOKEN environment variable.
+redivis==0.23.0
+
 # Machine learning
 scikit-learn==1.9.1
 scipy==1.18.1
