@@ -20,6 +20,7 @@ import pandas as pd
 import matplotlib.pyplot as plt
 import seaborn as sns
 from joblib import Parallel, delayed
+from scipy.linalg import solve
 from scipy.optimize import minimize
 
 from sklearn.base import clone
@@ -31,7 +32,7 @@ from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
 from sklearn.model_selection import RandomizedSearchCV
 from sklearn.neighbors import LocalOutlierFactor
 from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import MinMaxScaler, StandardScaler
+from sklearn.preprocessing import MinMaxScaler
 
 # Google Earth Engine is only needed by the remote-sensing notebooks.
 # Install it with `pip install earthengine-api` (NOT the unrelated `ee` package).
@@ -225,9 +226,15 @@ def split_by_groups(groups, n_splits, seed):
 
 
 def pipe_linear(model):
-    """Linear models: median imputation + standardization."""
+    """
+    Linear models (Linear Regression, Lasso, Ridge): median imputation + min-max scaling to [0, 1].
+
+    The min and max of each predictor come from the TRAINING data only (0 = train min, 1 = train max).
+    clip=True: new data outside the train range is set to 0 or 1, so the predictors are always
+    in [0, 1] and the linear model does not extrapolate.
+    """
     return Pipeline([("imputer", SimpleImputer(strategy="median")),
-                     ("scaler",  StandardScaler()),
+                     ("scaler",  MinMaxScaler(feature_range=(0, 1), clip=True)),
                      ("model",   model)])
 
 
@@ -235,6 +242,58 @@ def pipe_tree(model):
     """Tree-based models: median imputation, no scaling needed."""
     return Pipeline([("imputer", SimpleImputer(strategy="median")),
                      ("model",   model)])
+
+
+class RidgeBlocksCells:
+    """
+    Ridge with block-level variables + the embeddings of the block's cell, all scaled to [0, 1].
+
+    Same solution as `pipe_linear(Ridge(alpha))` on the full matrix [block variables | embeddings], but
+    that matrix (~100,000 x 4,030) is never built: the blocks of a cell share the embedding, so the sums
+    of X'X and X'y are computed cell by cell. It needs much less memory and time.
+    """
+    def __init__(self, alpha, prep_block, prep_cell, coef, intercept):
+        self.alpha, self.prep_block, self.prep_cell = alpha, prep_block, prep_cell
+        self.coef, self.intercept = coef, intercept
+        self.n_block = prep_block.n_features_in_
+
+    @classmethod
+    def fit_alphas(cls, X_block, cell_id, cells, y, alphas):
+        """Fits one model per alpha. `cells`: DataFrame of embeddings (index = cell_id). Returns {alpha: model}."""
+        code, ids  = pd.factorize(np.asarray(cell_id))
+        X_block, E = np.asarray(X_block, float), cells.loc[ids].to_numpy(float)
+        prep_block = pipe_linear(LinearRegression())[:-1].fit(X_block)      # imputer + scaler
+        prep_cell  = pipe_linear(LinearRegression())[:-1].fit(E)
+        Z, E, y    = prep_block.transform(X_block), prep_cell.transform(E), np.asarray(y, float)
+
+        n_cell = np.bincount(code).astype(float)                            # blocks per cell
+        sums   = lambda v: np.bincount(code, weights=v, minlength=len(ids))  # sum of v by cell
+        Z_cell = np.column_stack([sums(z) for z in Z.T])
+        mean   = np.r_[Z.mean(axis=0), n_cell @ E / len(y)]
+
+        # X'X and X'y of the centered data
+        ZE  = Z_cell.T @ E
+        XtX = np.block([[Z.T @ Z, ZE], [ZE.T, (E * n_cell[:, None]).T @ E]]) - len(y) * np.outer(mean, mean)
+        yc  = y - y.mean()
+        Xty = np.r_[Z.T @ yc, E.T @ sums(yc)]
+
+        models = {}
+        for a in alphas:
+            coef = solve(XtX + a * np.eye(len(mean)), Xty, assume_a="pos")
+            models[a] = cls(a, prep_block, prep_cell, coef, y.mean() - mean @ coef)
+        return models
+
+    def predict_blocks(self, X_block, cell_id, cells):
+        """Prediction from the block variables and the cell of each block."""
+        code, ids = pd.factorize(np.asarray(cell_id))
+        from_cell = self.prep_cell.transform(cells.loc[ids].to_numpy(float)) @ self.coef[self.n_block:]
+        from_block = self.prep_block.transform(np.asarray(X_block, float)) @ self.coef[:self.n_block]
+        return self.intercept + from_block + from_cell[code]
+
+    def predict(self, X):
+        """Prediction from the full matrix [block variables | embeddings]."""
+        return (self.intercept + self.prep_block.transform(X[:, :self.n_block]) @ self.coef[:self.n_block]
+                + self.prep_cell.transform(X[:, self.n_block:]) @ self.coef[self.n_block:])
 
 
 def regression_metrics(y_true, y_pred):

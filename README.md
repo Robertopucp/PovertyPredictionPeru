@@ -7,8 +7,11 @@ It has two parts:
 
 1. **Classical machine learning at block level**: 9 models compared with nested cross-validation, plus
    ensembles (averages and stacking).
-2. **Deep learning on satellite imagery**: a convolutional neural network (CNN) that combines Landsat 8
-   images with socioeconomic variables to predict poverty on 2 km grids.
+2. **Earth embeddings (MOSAIKS)**: 4,000 satellite-image features per ~1 km cell, joined to each block and
+   used in a Ridge regression (block level) and in the CNN (grid level).
+3. **Deep learning on satellite imagery**: a convolutional neural network (CNN) that combines Landsat 8
+   images with socioeconomic variables and the embeddings to predict poverty on 2 km grids.
+4. **Maps** of observed and predicted poverty (`img/maps/`).
 
 ### Methods at a glance
 
@@ -17,22 +20,26 @@ It has two parts:
 | Data engineering | Google Earth Engine extraction (Landsat 8, VIIRS, SRTM, WorldClim), spatial joins and grid aggregation with GeoPandas, raster cropping and georeferencing with Rasterio |
 | Data cleaning | Outlier detection (IQR, DBSCAN, Local Outlier Factor, Isolation Forest) and imputation (mean, KNN, MissForest) |
 | Classical ML | Linear models, decision trees, Random Forest, Gradient Boosting, XGBoost, LightGBM, AdaBoost; nested cross-validation; ensembles and stacking |
-| Deep learning | Two-input CNN (image + tabular vector) in TensorFlow/Keras: residual blocks, BatchNorm, SpatialDropout, wide path, data augmentation (rotations and flips), learning-rate scheduling and early stopping |
+| Deep learning | Two-input CNN (image + tabular vector) in TensorFlow/Keras: BatchNorm, SpatialDropout, Gaussian noise, data augmentation (rotations and flips), learning-rate scheduling and early stopping |
+| Interpretation | Permutation importance of the Stacking (single variables) and grouped permutation importance (socioeconomic, satellite, embeddings, image) |
 | Validation | Train / validation / test splits **by district** to avoid spatial leakage; architecture selected by cross-validation by district, never with the test set |
 
 ## Motivation
 
 Peru's national statistics institute (INEI) published the 2018 poverty map disaggregated to the
 **block level only for some large urban cities**. Most urban areas of the country have no block-level
-poverty estimate at all. Only 73 of the 1,104 districts with urban blocks have it.
+poverty estimate at all. Only 73 of the 1,096 districts with urban blocks have it.
 
 This project trains machine learning models on the blocks that do have a poverty rate. It then uses
 the best model to **predict the poverty rate of the urban blocks that don't**.
 
 | | Blocks | Districts |
 |---|---:|---:|
-| Urban blocks with 2018 poverty rate (training + test) | 115,948 | 73 |
-| Urban blocks without poverty rate (prediction) | 83,967 | 1,032 |
+| Urban blocks with 2018 poverty rate (training + test) | 112,858 | 73 |
+| Urban blocks without poverty rate (prediction) | 80,004 | 1,023 |
+
+Only the more urban blocks are kept: besides the urban dummy, blocks need a population at or above the
+5th percentile (32 inhabitants). This drops 7,053 blocks (3.5%).
 
 ## Predictors
 
@@ -59,7 +66,9 @@ TrainingModel.ipynb                ->  nested CV, model selection, ensembles, te
 ShapefileManzana.ipynb             ->  2 km x 2 km grid over the urban blocks
 Landsat_download.ipynb             ->  one satellite image per grid (Google Earth Engine; now set to Sentinel-2 RGB,
                                        the results below use Landsat 8)
-CNNModel.ipynb                     ->  image preprocessing, CNN training, evaluation, predictions per grid
+CNNModel_earthEmbedding.ipynb      ->  MOSAIKS embeddings merge, Ridge + embeddings (block level),
+                                       image preprocessing, CNN + embeddings (2 km grids), group importance
+Maps.ipynb                         ->  observed / predicted poverty maps (img/maps)
 ```
 
 ### 1. Feature engineering, outlier detection and imputation
@@ -89,13 +98,13 @@ The data is split **80% train / 20% test by district (UBIGEO)**, not by block. A
 fall in the same set. This reduces the spatial correlation between the two sets, so the test measures how
 well the model predicts **new districts**, which is the real use case.
 
-- Train: 92,387 blocks in 58 districts.
-- Test: 23,561 blocks in 15 districts. They are never used for training or hyperparameter tuning.
+- Train: 89,976 blocks in 58 districts.
+- Test: 22,882 blocks in 15 districts. They are never used for training or hyperparameter tuning.
 
 ### 3. Model comparison with nested cross-validation
 
-Nine models are compared, each inside a pipeline with median imputation. Linear models also get
-standardization.
+Nine models are compared, each inside a pipeline with median imputation. Linear models also
+scale the predictors to [0, 1] (min and max of the training folds).
 
 - **Linear:** Linear Regression, Lasso, Ridge.
 - **Tree-based:** Decision Tree, Random Forest, Gradient Boosting (histogram-based), XGBoost, LightGBM, AdaBoost.
@@ -122,62 +131,59 @@ The final model is the one with the highest mean R² in cross-validation on the 
 
 ## Results
 
+Gradient Boosting and AdaBoost were not re-run after the 5th-percentile population filter: their results come
+from the previous run. The other seven models use the filtered data.
+
 ### Nested cross-validation: all models (10 outer folds, out-of-sample)
 
 | Model | R² mean | R² std | R² min | R² max | RMSE mean | Within 1-SE of best |
 |---|---:|---:|---:|---:|---:|:---:|
-| **Random Forest** | **0.592** | 0.087 | 0.433 | 0.717 | 5.62 | ✔ |
-| LightGBM | 0.578 | 0.109 | 0.352 | 0.755 | 5.71 | ✔ |
-| XGBoost | 0.573 | 0.107 | 0.345 | 0.707 | 5.73 | ✔ |
+| **Random Forest** | **0.590** | 0.087 | 0.432 | 0.710 | 5.62 | ✔ |
+| LightGBM | 0.579 | 0.107 | 0.357 | 0.744 | 5.69 | ✔ |
+| XGBoost | 0.569 | 0.105 | 0.362 | 0.710 | 5.76 | ✔ |
 | Gradient Boosting | 0.535 | 0.106 | 0.336 | 0.683 | 5.99 | |
 | AdaBoost | 0.533 | 0.106 | 0.285 | 0.638 | 6.00 | |
-| Lasso | 0.489 | 0.090 | 0.307 | 0.649 | 6.27 | |
-| Decision Tree | 0.441 | 0.120 | 0.247 | 0.618 | 6.55 | |
-| Ridge | 0.375 | 0.344 | −0.571 | 0.648 | 6.70 | |
-| Linear Regression | 0.274 | 0.526 | −1.179 | 0.640 | 7.08 | |
+| Lasso | 0.526 | 0.111 | 0.385 | 0.757 | 5.98 | |
+| Ridge | 0.525 | 0.114 | 0.323 | 0.725 | 5.98 | |
+| Decision Tree | 0.487 | 0.126 | 0.256 | 0.691 | 6.25 | |
+| Linear Regression | 0.370 | 0.313 | −0.438 | 0.732 | 6.71 | |
 
-**Random Forest** has the highest mean R² and is also the most stable of the three candidates, so it is the
-selected base model. Tree-based ensembles clearly beat the linear models. The linear models also have a very
-unstable R² across districts.
+**Random Forest** has the highest mean R² and is the selected base model. With predictors scaled to
+[0, 1], Lasso and Ridge reach 0.53, close to Gradient Boosting and
+AdaBoost; plain Linear Regression stays unstable across districts.
 
 ![Nested cross-validation R² by model](img/nested_cv_r2_by_model.png)
 
 *Each point is one outer fold (a set of held-out districts). Red diamond = mean.*
 
-The test-set performance of each base model is shown below. Each model uses its final hyperparameters,
-tuned on the full training set.
+Test-set performance of each base model (final hyperparameters tuned on the full training set):
 
 | Model | CV R² mean | Test R² | Test RMSE | Test MAE |
 |---|---:|---:|---:|---:|
-| **Random Forest** | 0.592 | **0.549** | 6.09 | 4.68 |
-| LightGBM | 0.578 | 0.456 | 6.69 | 5.00 |
-| XGBoost | 0.573 | 0.480 | 6.54 | 4.95 |
-| Gradient Boosting | 0.535 | 0.430 | 6.84 | 5.09 |
-| AdaBoost | 0.533 | 0.477 | 6.56 | 4.98 |
-| Lasso | 0.489 | 0.545 | 6.12 | 4.84 |
-| Decision Tree | 0.441 | 0.312 | 7.52 | 5.63 |
-| Ridge | 0.375 | 0.556 | 6.04 | 4.79 |
-| Linear Regression | 0.274 | 0.552 | 6.07 | 4.82 |
+| **Random Forest** | 0.590 | **0.567** | 5.94 | 4.56 |
+| LightGBM | 0.579 | 0.479 | 6.51 | 4.85 |
+| XGBoost | 0.569 | 0.488 | 6.46 | 4.91 |
+| Gradient Boosting | 0.535 | 0.437 | 6.77 | 5.03 |
+| AdaBoost | 0.533 | 0.482 | 6.50 | 4.94 |
+| Lasso | 0.526 | 0.575 | 5.88 | 4.66 |
+| Ridge | 0.525 | 0.559 | 5.99 | 4.73 |
+| Decision Tree | 0.487 | 0.264 | 7.75 | 5.63 |
+| Linear Regression | 0.370 | 0.523 | 6.24 | 4.98 |
 
 ![Nested CV R² vs full test set R²](img/nested_cv_vs_test_r2.png)
 
-The linear models score well on this particular test set, but the nested CV shows they are unreliable across
-districts. In some folds their R² is strongly negative. The test set has only 15 districts, so a single
-test-set number is a noisier guide than the 10 outer folds.
-
 ### Ensembles
 
-The table shows 10-fold CV on train (same folds as the nested CV) and the full test set. Rows are sorted by
-CV R², with the best model first.
+10-fold CV on train (same folds as the nested CV) and the full test set, sorted by CV R²:
 
-| Model | Type | CV R² mean | CV R² std | CV RMSE | Test R² | Test RMSE | Test MAE |
-|---|---|---:|---:|---:|---:|---:|---:|
-| **Stacking** | Ensemble | **0.605** | 0.100 | 5.50 | **0.567** | **5.96** | **4.50** |
-| Simple average | Ensemble | 0.590 | 0.091 | 5.61 | 0.562 | 6.00 | 4.56 |
-| Weighted average | Ensemble | 0.586 | 0.090 | 5.65 | 0.556 | 6.04 | 4.60 |
-| Random Forest | Base | 0.582 | 0.080 | 5.70 | 0.549 | 6.09 | 4.68 |
-| XGBoost | Base | 0.573 | 0.094 | 5.76 | 0.480 | 6.54 | 4.95 |
-| Ridge | Base | 0.375 | 0.344 | 6.70 | 0.556 | 6.04 | 4.79 |
+| Model | Type | CV R² mean | CV R² std | Test R² | Test RMSE | Test MAE |
+|---|---|---:|---:|---:|---:|---:|
+| **Stacking** | Ensemble | **0.606** | 0.083 | **0.569** | **5.92** | **4.48** |
+| Simple average | Ensemble | 0.589 | 0.080 | 0.563 | 5.97 | 4.55 |
+| Weighted average | Ensemble | 0.584 | 0.079 | 0.568 | 5.93 | 4.53 |
+| Random Forest | Base | 0.575 | 0.080 | 0.567 | 5.94 | 4.56 |
+| XGBoost | Base | 0.561 | 0.086 | 0.488 | 6.46 | 4.91 |
+| Ridge | Base | 0.537 | 0.096 | 0.559 | 5.99 | 4.73 |
 
 ![Base models vs ensembles](img/ensembles_cv_vs_test_r2.png)
 
@@ -185,26 +191,27 @@ CV R², with the best model first.
 
 ### Final model: Stacking
 
-**Stacking** is the best model both in cross-validation and on the unseen test set:
-
-| Metric (full test set, 15 unseen districts) | Value |
-|---|---:|
-| R² | **0.567** |
-| RMSE (percentage points) | 5.96 |
-| MAE (percentage points) | 4.50 |
-
-The meta-model fitted on the full training set is:
+Stacking is chosen by CV R², without looking at the test set. On the 15 unseen test districts (22,882 blocks)
+it reaches **R² = 0.569**, RMSE 5.92 and MAE 4.48 percentage points. The weighted average is almost the same on test (0.568).
 
 ```
-Poverty = −3.14 + 1.038 · RandomForest + 0.124 · Ridge + 0.049 · XGBoost
+Poverty = −3.32 + 0.688 · RandomForest + 0.274 · XGBoost + 0.256 · Ridge
 ```
 
-Random Forest dominates. Ridge and XGBoost add small corrections.
+### Which variables matter? (permutation importance of the Stacking)
+
+Each variable is shuffled on the test set (5 repeats) and the drop in R² of the whole Stacking is measured.
+
+![Top 7 variables of the Stacking](img/stacking_permutation_importance_top7.png)
+
+Higher education (−0.073 R²) and district poverty 2013 (−0.069) matter most, followed by elevation, longitude,
+white-collar jobs, health insurance and temperature. The model combines the human capital of the block,
+the district context and geography.
 
 ## Predictions for blocks without data
 
-Stacking is refitted on all 115,948 labeled blocks with fixed hyperparameters. It then predicts the poverty
-rate of the 83,967 urban blocks without data. The output is
+Stacking is refitted on all 112,858 labeled blocks with fixed hyperparameters. It then predicts the poverty
+rate of the 80,004 urban blocks without data. The output is
 `output/ModelNestedCV/Ensembles/predictions_Stacking.csv` with these columns:
 
 | Column | Description |
@@ -215,100 +222,95 @@ rate of the 83,967 urban blocks without data. The output is
 | `dpredict` | Always 1: the value is a model prediction |
 
 The poverty rate is a percentage, so **predictions below 0 or above 100 are set to missing**.
-This affects 15,021 blocks (17.9%). Most of them come from the Ridge component, which extrapolates badly for
-blocks whose features fall far outside the training range.
+This affects 5,285 blocks (6.6%). All of them are slightly negative predictions (down to −5), mostly in low-poverty
+districts of Lima (71%) and Arequipa (20%).
 
-## Deep learning: CNN on satellite imagery
+## Earth embeddings (MOSAIKS)
 
-The second part asks whether **satellite images** add information to the socioeconomic variables. It
-trains a convolutional neural network that looks at a Landsat 8 image of each area and, at the same time,
-reads a vector of socioeconomic variables.
+`CNNModel_earthEmbedding.ipynb` adds **4,000 MOSAIKS earth embeddings** (`X_0` … `X_3999`): features
+computed from satellite imagery for 0.01° cells (~1.1 km) over all of Peru. The source file
+(`mosaiks_peru_celdas_0.01deg.csv`, 1,090,188 cells, 44 GB) is read in chunks of 20,000 rows. Each chunk is
+turned into points (`lon`, `lat`) and joined to the blocks in two ways:
+
+| Spatial join | Rule | Blocks with embeddings |
+|---|---|---:|
+| Strict | cell center inside the block polygon | 1,336 (0.7%) |
+| **Cell (used)** | block centroid inside the 0.01° cell square | **191,857 (99.5%)** |
+
+A block is much smaller than a cell, so the strict join almost never matches. The cell join is used: each
+block gets the embedding of the cell that contains it (7,336 distinct cells). The cells and links are cached in
+`data/temporal_data/Mosaik/*.parquet`, so the 44 GB file is read only once.
+
+### Ridge with embeddings at block level
+
+A Ridge regression with the same 30 predictors as `TrainingModel.ipynb` **plus the 4,000 embeddings**
+(4,030 predictors), same 80/20 split by district (same 15 test districts as the Stacking). The penalty is chosen
+by cross-validation (5 folds by district) over a few values (0.1 to 100,000), with predictors scaled to [0, 1].
+
+| Model (block level, same test blocks) | CV R² (mean ± std) | Test R² | Test RMSE |
+|---|---:|---:|---:|
+| Ridge (30 variables) | 0.520 ± 0.051 | 0.564 | 5.96 |
+| Ridge + embeddings | 0.522 ± 0.106 | 0.560 | 5.99 |
+
+The embeddings **do not improve the test R²** at block level: the census already carries the signal, and an
+embedding of ~1 km is the same for all the blocks of its cell. They do not make the linear model more stable
+across districts either (CV std 0.11 with embeddings, 0.05 without).
+
+![Ridge + embeddings: importance by group of variables](img/ridge_embeddings_group_importance.png)
+
+*Grouped permutation importance on the test set: all the columns of a group are shuffled together.*
+
+## Deep learning: CNN on satellite imagery + embeddings
+
+The second part asks whether **satellite images** add information to the socioeconomic variables. A
+two-input CNN looks at a Landsat 8 image of each area and, at the same time, reads a vector of variables.
 
 ### Unit of analysis: 2 km grids
 
-Blocks are too small for a 30 m satellite image (a block is a few pixels), so the CNN works on a
-**2 km × 2 km grid** over the urban areas.
+Blocks are too small for a 30 m image, so the CNN works on a **2 km × 2 km grid** over the urban areas.
+Each block is assigned to the grid that contains its centroid. Variables are **averaged** per grid, except the
+earth embeddings, which take the **maximum** over the cells of the grid.
 
-- Each block is assigned to the grid that contains its centroid. Variables are averaged per grid.
-  The district of the grid (`UBIGEO`) is the most frequent one among its blocks.
-- Grids with the 2018 poverty rate: **946** (944 with an image), in 121 districts. They are used to train,
-  validate and test the model.
-- Grids without poverty rate: **3,350**. They are predicted at the end.
+- Grids with the 2018 poverty rate: **942** in 121 districts (train / validation / test).
+- Grids without poverty rate: **3,269**, predicted at the end.
 
 ### Inputs
 
 | Input | Content | Preprocessing |
 |---|---|---|
-| **Image** | Landsat 8 Collection 2, surface reflectance, 7 bands (coastal, blue, green, red, NIR, SWIR1, SWIR2), cloud-masked median of March–July 2018, 30 m | Centered crop to **68 × 68 pixels** (2.04 km), pixels outside the grid set to 0, each band scaled to [0, 1] with the min/max of train |
-| **Socioeconomic vector** (32 variables) | Census shares, night lights, elevation, temperature, poverty 2013, *Juntos*, grid centroid; plus the **average of the neighboring grids within 5 km** (spatial context) | Clipped to the train range, median imputation, standardization (all fitted on train only) |
+| **Image** | Landsat 8 C2 L2 surface reflectance, 4 bands (blue, green, red, NIR), cloud-masked median of March–June 2018, 30 m | Centered crop to **67 × 67 pixels** (2.01 km), pixels outside the grid set to 0, each band scaled to [0, 1] with the min/max of train |
+| **Vector** (4,032 variables) | 32 socioeconomic variables (census shares, night lights, elevation, temperature, poverty 2013, *Juntos*, centroid, average of neighboring grids within 5 km) + **4,000 earth embeddings (max per grid)** | Clipped to the train range, median imputation, scaling to [0, 1] with the min/max of train |
 
-The 12 municipal-finance variables are **excluded**. In small districts without poverty data they take
-extreme per-capita values, and the network then predicted rates above 100% in 808 of 3,350 grids. Without
-them the validation R² is the same.
+The 12 municipal-finance variables are excluded: in small districts they take extreme per-capita values.
 
-![Daytime satellite image of Lima, the capital of Peru](img/Daytime_CapitalPeru.png)
+### Split, architecture and training
 
-*Example of a daytime satellite image (true color): Lima, the capital of Peru.*
+- **Split 60 / 20 / 20 by district**: 512 / 182 / 248 grids (72 / 24 / 25 districts).
+- **CNN**: Conv 16 → 32 → 64 filters (BatchNorm, MaxPool, SpatialDropout 0.2), GlobalAveragePooling; the
+  vector goes through Gaussian noise (0.1) and is concatenated; Dense 16 → Dense 32 (Dropout 0.5, L2 1e-3);
+  one linear output. 90 thousand parameters (most of them in the first dense layer, because of the embeddings).
+- **Training**: Adam (lr 0.001), MSE, rotations and flips, ReduceLROnPlateau, early stopping (25 epochs).
+- **Final prediction = 0.5 × CNN + 0.5 × Ridge** (RidgeCV on the same vector, trained on train only).
 
-### Train / validation / test split by district
+### Results (test = 25 unseen districts)
 
-The split is **80% / 10% / 10% by district**. All grids of a district fall in the same set, so the validation
-and test sets measure performance on **districts the model has never seen**. Neighboring grids are very
-similar, so a random split by grid would give misleadingly high scores.
+| R² | Train | Validation | Test |
+|---|---:|---:|---:|
+| **Final (CNN + Ridge)** | 0.695 | 0.573 | **0.481** |
+| CNN alone | 0.287 | 0.206 | 0.046 |
+| Ridge, grid level (32 variables + embeddings) | 0.850 | 0.689 | 0.633 |
+| Ridge, grid level (32 variables, no embeddings) | 0.783 | 0.699 | **0.709** |
 
-| Set | Grids | Districts |
-|---|---:|---:|
-| Train | 731 | 96 |
-| Validation | 103 | 12 |
-| Test | 110 | 13 |
+With 512 training grids and 4,032 inputs (p ≫ n), **the embeddings overfit at grid level**: the grid Ridge
+reaches 0.85 in train but drops from 0.71 to 0.63 in test, and the final model falls from 0.64 (previous
+version, without embeddings) to 0.48. The grid-level Ridge is a different model from the block-level Ridge
+above (n ≈ 90,000), where the embeddings do no harm.
 
-**Data augmentation** (train only): each image is randomly rotated (0°, 90°, 180°, 270°) and flipped in
-every epoch. These transformations are exact (no interpolation) and multiply the effective number of
-training images by 8.
+![Importance by group of variables, CNN + Ridge](img/cnn_group_importance.png)
 
-### Architecture
-
-```
-Image 68×68×7 ──► Conv 3×3 (32) ─► SpatialDropout
-                 ─► Residual block (32)  + MaxPool  68 → 34
-                 ─► Residual block (64)  + MaxPool  34 → 17
-                 ─► Residual block (128) + MaxPool  17 → 8
-                 ─► GlobalAveragePooling (128 values) ─┐
-                                                       ├─► Dense(32) ─► Dropout ─► Dense(16) ─┐
-Socioeconomic vector (32) ─────────────────────────────┤                                      ├─► Dense(1)
-                                                       └──────────── wide path ───────────────┘
-```
-
-- **Residual blocks**: two 3×3 convolutions with batch normalization plus a shortcut that adds the block
-  input to its output. Each block only learns the change over its input, which trains better with few images.
-- **Regularization**: SpatialDropout 0.1 after each convolutional stage (switches off whole feature maps),
-  Dropout 0.3 in the dense part, L2 penalty 1e-4.
-- **Wide path**: the socioeconomic vector also goes straight to the output, so the network keeps a direct
-  linear relation with the variables.
-- **Output**: one neuron with linear activation (regression of the poverty rate in %).
-- **Training**: Adam, MSE loss, R² / RMSE / MAE metrics, learning rate halved after 5 epochs without
-  improvement, early stopping after 25 epochs (best weights restored).
-
-**Final prediction = 0.5 × CNN + 0.5 × Ridge.** Ridge is a separate linear regression on the same
-socioeconomic vector (no image), trained on train only. It is stable and captures the linear part; the CNN
-adds what it sees in the image. Averaging both reduces the error of each one.
-
-### Results
-
-| Set | R² | R² weighted by number of blocks | RMSE (pp) | MAE (pp) |
-|---|---:|---:|---:|---:|
-| Train | 0.793 | 0.833 | 4.40 | 3.21 |
-| Validation | 0.758 | 0.887 | 4.83 | 3.30 |
-| **Test** (13 unseen districts) | **0.680** | **0.722** | **4.80** | **3.69** |
-
-The gap between train and validation is only **0.03**: the model **learns patterns instead of memorizing**
-the training grids. The weighted R² gives more weight to grids with more blocks, whose observed poverty rate
-is more reliable.
-
-![R² of the final model by set](img/cnn_r2_by_set.png)
-
-Train and validation are measured the same way at the end of each epoch (without dropout and without
-augmentation), so the two curves are comparable. Both converge to an R² of about 0.76:
+*The image is shuffled across grids; the other groups are shuffled column-block by column-block.
+Shuffling the Landsat image lowers R² by 0.077, but the CNN alone reaches only 0.05 in test: the image does not
+improve the prediction.*
 
 ![CNN learning curves](img/cnn_learning_curves.png)
 
@@ -316,25 +318,38 @@ augmentation), so the two curves are comparable. Both converge to an R² of abou
 
 ![Distribution of the errors and R² by number of blocks](img/cnn_test_errors.png)
 
-### Predictions for grids without data
+Outputs in `output/CNN_Landsat_grid2km_embeddings/`: predictions per grid (`.csv` and `.gpkg`, 3,269 grids,
+mean 21.6%), metrics and figures.
 
-The final model predicts the poverty rate of the 3,350 grids without data (mean 24.3%). Predictions below 0
-are set to 0 (13 grids) and above 100 to 100 (none). Outputs:
+## Maps
 
-- `output/CNN/predictions_grid2km_cnn.csv`: `ID`, `UBIGEO`, centroid, number of blocks, predicted rate.
-- `output/CNN/predictions_grid2km_cnn.gpkg`: the same with the grid geometry, ready for a map.
+`Maps.ipynb` draws four maps with the same color scale (YlOrRd, 0–45%) and saves them in `img/maps/`:
+
+| File | Content |
+|---|---|
+| `map1_cnn_prediction_grids.png` | CNN + Ridge predictions for the 3,269 grids without INEI data |
+| `map2_observed_blocks.png` | Observed poverty per block (INEI) over the 2017 district boundaries, with a Lima inset |
+| `map3_predicted_best_model.png` | Predictions only, winner model: Ridge at 2 km grid level without embeddings |
+| `map4_observed_and_predicted.png` | Observed and predicted together over the district boundaries |
+
+**Winner model: Ridge at 2 km grid level without embeddings** (`CNNModel_earthEmbedding.ipynb`, Section XII):
+the 32 grid variables, no image, no embeddings. R² 0.783 in train, 0.699 in validation and **0.709 in test**
+(25 unseen districts), RMSE 4.50 pp; the Stacking reaches 0.837 in train and 0.569 in test at block level
+(different unit). Maps 3 and 4 use its predictions for the 3,269 grids without data
+(`output/Ridge2km_winner/predictions_grid2km_ridge.csv`); predictions below 0 are set to 0 (14 grids) and
+above 100 to 100 (none).
+
+![Ridge 2 km: observed vs predicted on test](img/ridge2km_observed_vs_predicted_test.png)
+
+![Observed and predicted poverty](img/maps/map4_observed_and_predicted.png)
 
 ### Limitations and next steps
 
-- **Landsat resolution (30 m) is coarse for cities.** A house is smaller than a pixel, so roofs, street
-  widths and building density are not visible. With the image alone, the best R² was 0.26 (pretrained
-  ResNet50 features). `Landsat_download.ipynb` is now set to download **Sentinel-2 RGB at 10 m**
-  (9 times more pixels per grid) for the next version of the model.
-- **The target varies little within a district.** `Pobreza2018` has only 251 distinct values across 115,948
-  blocks (about 3 per district): INEI estimates poverty for groups of blocks, not for each one. This limits
-  what any model can explain inside a district.
-- **The test set has only 13 districts.** Across cross-validation folds the R² varies by about ±0.14, so a
-  single test number should be read with that margin.
+- **Reduce the embeddings before using them** with few observations: PCA fitted on train (20–50
+  components), or the mean instead of the max per grid.
+- **Landsat resolution (30 m) is coarse for cities**: a house is smaller than a pixel.
+- **The target varies little within a district**: INEI estimates poverty for groups of blocks.
+- **Small test sets** (15 districts for blocks, 25 for grids): read single test numbers with a margin.
 
 ## Repository structure
 
@@ -346,12 +361,15 @@ are set to 0 (13 grids) and above 100 to 100 (none). Outputs:
 │   ├── TrainingModel.ipynb                # Nested CV, ensembles, evaluation, predictions
 │   ├── ShapefileManzana.ipynb             # 2 km grid over the urban blocks
 │   ├── Landsat_download.ipynb             # Satellite image per grid (GEE)
-│   └── CNNModel.ipynb                     # CNN: preprocessing, training, evaluation, predictions
+│   ├── CNNModel_earthEmbedding.ipynb      # Embeddings merge, Ridge + embeddings, CNN + embeddings
+│   └── Maps.ipynb                         # Maps of observed and predicted poverty
 ├── scr/
 │   └── utils.py                           # Helper functions (GEE, outliers, imputation, training, ensembles, plots)
-├── img/                                   # Figures used in this README
+├── img/                                   # Figures used in this README; img/maps: the four maps
 ├── output/ModelNestedCV/                  # Classical ML results: tables, figures, Excel report
-├── output/CNN/                            # CNN results: figures and predictions per grid
+├── output/RidgeEmbeddings/                # Ridge + embeddings (block level): metrics, importance, predictions
+├── output/CNN_Landsat_grid2km_embeddings/ # CNN results: figures, metrics and predictions per grid
+├── Docs/                                  # Presentation (pptx) and technical report (docx)
 ├── requirements.txt
 └── LICENSE
 ```
@@ -380,7 +398,8 @@ Windows with `No module named '_curses'`.
 
 **3. Data.** The data is **not included** because of its size. Place the INEI files (Census 2017,
 *Mapa de Pobreza 2018*, poverty 2013, RENAMU 2016), the MINEDU school census and the 2017 block shapefile
-(`MANZANA.shp`) under `data/raw_data/`.
+(`MANZANA.shp`) under `data/raw_data/`. The MOSAIKS embeddings (`mosaiks_peru_celdas_0.01deg.csv`, 44 GB) are
+downloaded from Redivis (`redivis` package; requires a Redivis account).
 
 **4. Run the notebooks** (from the `notebook/` folder, in this order):
 
@@ -391,11 +410,14 @@ Windows with `No module named '_curses'`.
 | 3 | `TrainingModel.ipynb` | Classical ML results in `output/ModelNestedCV/` |
 | 4 | `ShapefileManzana.ipynb` | 2 km grid: `data/temporal_data/shapefile/DatasetGrids2km.shp` |
 | 5 | `Landsat_download.ipynb` | One image per grid in `data/raw_data/` (about 3–4 hours) |
-| 6 | `CNNModel.ipynb` | Cropped images, CNN results and predictions in `output/CNN/` |
+| 6 | `CNNModel_earthEmbedding.ipynb` | Embedding cache, Ridge results in `output/RidgeEmbeddings/`, CNN results in `output/CNN_Landsat_grid2km_embeddings/` |
+| 7 | `Maps.ipynb` | Maps in `img/maps/` (needs steps 3 and 6) |
 
 Notes:
 
-- Steps 3 and 6 are independent: the CNN only needs steps 2, 4 and 5.
+- Steps 3 and 6 are independent: the CNN only needs steps 2, 4 and 5. The comparison cell with the Stacking
+  in step 6 reads the test predictions written by step 3.
+- The first run of step 6 reads the 44 GB embeddings file once (about 30 minutes) and caches the cells used.
 - `TrainingModel.ipynb` saves checkpoints after each model and fold, and `Landsat_download.ipynb` skips the
   grids already downloaded. If a run stops, running the notebook again continues where it stopped.
 - The CNN runs on CPU (TensorFlow does not use the GPU on native Windows); training takes a few minutes.

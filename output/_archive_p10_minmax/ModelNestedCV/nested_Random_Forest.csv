@@ -1,0 +1,11 @@
+model,fold,r2_outer,rmse_outer,r2_inner,best_params,n_test,seconds
+Random Forest,1,0.7028465657906604,4.599255588195314,0.5992411270239302,"{'max_depth': None, 'max_features': 'sqrt', 'max_samples': np.float64(0.37046), 'min_samples_leaf': 15, 'n_estimators': 400}",6111,468.2
+Random Forest,2,0.6166798714747757,6.547147246594296,0.6192887725964472,"{'max_depth': 20, 'max_features': 'sqrt', 'max_samples': np.float64(0.78495), 'min_samples_leaf': 44, 'n_estimators': 393}",3874,585.2
+Random Forest,3,0.5955910899821361,6.008532180231315,0.6093079761187553,"{'max_depth': 30, 'max_features': 'sqrt', 'max_samples': np.float64(0.39172), 'min_samples_leaf': 8, 'n_estimators': 288}",7048,425.8
+Random Forest,4,0.6487720071085529,4.430551481253801,0.6047920612089067,"{'max_depth': 10, 'max_features': 0.3, 'max_samples': np.float64(0.64212), 'min_samples_leaf': 47, 'n_estimators': 363}",8502,475.4
+Random Forest,5,0.4306229037664081,6.489479989969875,0.6048110594614795,"{'max_depth': 10, 'max_features': 0.3, 'max_samples': np.float64(0.46267), 'min_samples_leaf': 16, 'n_estimators': 336}",7771,440.6
+Random Forest,6,0.5590987676609386,4.6292940089201045,0.6266064992655468,"{'max_depth': 30, 'max_features': 'sqrt', 'max_samples': np.float64(0.52525), 'min_samples_leaf': 18, 'n_estimators': 487}",10093,447.3
+Random Forest,7,0.5489986675614553,6.132442839835616,0.599165037779453,"{'max_depth': None, 'max_features': 0.3, 'max_samples': np.float64(0.51258), 'min_samples_leaf': 42, 'n_estimators': 359}",13669,414.6
+Random Forest,8,0.5298251294106117,5.726281047320945,0.6195477708379908,"{'max_depth': 20, 'max_features': 'sqrt', 'max_samples': np.float64(0.60874), 'min_samples_leaf': 22, 'n_estimators': 352}",11167,419.4
+Random Forest,9,0.7131557621979301,4.851947579127772,0.5763488610995139,"{'max_depth': None, 'max_features': 0.3, 'max_samples': np.float64(0.51258), 'min_samples_leaf': 42, 'n_estimators': 359}",5610,478.1
+Random Forest,10,0.5180256028215438,6.744015871341074,0.6191503515233365,"{'max_depth': 10, 'max_features': 0.3, 'max_samples': np.float64(0.46267), 'min_samples_leaf': 16, 'n_estimators': 336}",11497,404.7
